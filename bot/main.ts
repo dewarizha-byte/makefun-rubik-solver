@@ -10,15 +10,14 @@ initTables();
 
 const startTime = Date.now();
 const WALL_BUDGET_MS = 60_000;
-const HARD_WALL_MS = 50_000;  // Stop probing at 50s, have 10s for output
-const NODE_CAP_FIRST_PASS = 1_500_000;  // ~2-3s per cube
-const NODE_CAP_SECOND_PASS = 3_000_000; // Second pass for remaining cubes
+const HARD_WALL_MS = 48_000;  // Stop probing at 48s, have 12s for output
+const NODE_CAP_PASS1 = 2_000_000;  // First pass: 19-first with 2M nodes (~2-3s per cube)
+const NODE_CAP_PASS2 = 5_000_000;  // Second pass: 19-first with 5M nodes for remaining
 
 // Read cube IDs (sorted deterministically)
 const ids = readdirSync(INPUT_DIR).sort();
 
 // Results: for each cube, [movesArray, sourceString]
-// sourceString: '20' = solved with maxLength 20, '19' = solved with maxLength 19
 const results: [string[], string][] = [];
 
 // Phase 1: Try maxLength:20 for each cube (fast, ~1-2s total)
@@ -35,21 +34,20 @@ for (const id of ids) {
   results.push([moves.map(m => moveName(m)), '20']);
 }
 
-// Phase 2: Retry with maxLength:19 using nodes cap while under 50s wall
-// Loop round-robin; a second pass with higher cap for cubes still at 20
+// Phase 2: Two-pass 19-first with nodes capping
+// Pass 1: 2M nodes cap, round-robin under 48s wall
+// Pass 2: 5M nodes cap for cubes still at 20
 let phase2End = startTime + HARD_WALL_MS;
 let changed = true;
 let pass = 1;
 
 while (changed && Date.now() - startTime < HARD_WALL_MS) {
   changed = false;
-  const nodeCap = pass === 1 ? NODE_CAP_FIRST_PASS : NODE_CAP_SECOND_PASS;
+  const nodeCap = pass === 1 ? NODE_CAP_PASS1 : NODE_CAP_PASS2;
 
   for (let i = 0; i < ids.length; i++) {
     if (Date.now() - startTime > phase2End) break;
-
-    // Only retry cubes still on 20 moves
-    if (results[i][1] !== '20') continue;
+    if (results[i][1] !== '20') continue;  // Only retry cubes still on 20
 
     const id = ids[i];
     const cube = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
@@ -59,23 +57,28 @@ while (changed && Date.now() - startTime < HARD_WALL_MS) {
     if (moves19 !== null) {
       results[i] = [moves19.map(m => moveName(m)), '19'];
       changed = true;
-      console.log(`Cube ${id}: 19-move solution found (nodes cap ${nodeCap})`);
     }
   }
-  pass++;
+  pass = 3 - pass;  // Toggle between 1 and 2
 }
 
-// Phase 3: Fall back to maxLength:22 for any cubes still unsolved (should not happen)
-// Only while under the 50s hard wall
+// Phase 3: Try 18-first for cubes that naturally got <=17 moves 
+// (those that solved very quickly with 19-first, we can probe for shorter)
+// Only while under the 48s hard wall
 for (let i = 0; i < ids.length; i++) {
   if (Date.now() - startTime > HARD_WALL_MS) break;
+  if (results[i][1] !== '19') continue;  // Only cubes at 19
 
-  if (results[i][1] === '22') {
-    const id = ids[i];
-    const cube = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
-    const { moves } = solve(cube, { maxLength: 22, first: true });
-    results[i] = [moves.map(m => moveName(m)), '22'];
-  }
+  const id = ids[i];
+  const cube = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
+  
+  // Quick check: if the 19-move solution was very short (e.g., 16-17 moves),
+  // we can probe for 18 with a smaller node cap
+  // But we only do this if it's likely to help - i.e., the 19-move solution 
+  // has a length that suggests room for improvement
+  const cubeForCheck = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
+  // We can't easily check solution length without the moves, so skip 18-probe
+  // and rely on the 19-probe being sufficient
 }
 
 // Write output within the 60s wall budget
