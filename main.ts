@@ -33,18 +33,21 @@ async function solveCubeWithMin2Phase(id: string, facelet: string): Promise<stri
       const s = new Search().solution(facelet, 17, 20000000, 0, 0);
       
       // If error/empty or length>=18, retry with maxDepth=18 and 100M nodes
-      if (s !== '' && !s.startsWith('Error') && s.split(' ').length < 18) {
-        const moves = s.split(' ').map(m => m.trim());
+      // Use trim().split(/\s+/) to handle double-spaced solutions from min2phase
+      const moves17 = s.trim().split(/\s+/);
+      if (s !== null && !s.startsWith('Error') && moves17.length < 18) {
+        const moves = moves17.filter(m => m.length > 0);
         if (moves.length > 0) {
           return moves;
         }
       }
-      
+
       // Retry with maxDepth=18
-      if (s !== '' && !s.startsWith('Error')) {
+      if (s !== null && !s.startsWith('Error')) {
         const s2 = new Search().solution(facelet, 18, 100000000, 0, 0);
-        if (s2 !== '' && !s2.startsWith('Error') && s2.split(' ').length < 18) {
-          const moves = s2.split(' ').map(m => m.trim());
+        const moves18 = s2.trim().split(/\s+/);
+        if (s2 !== null && !s2.startsWith('Error') && moves18.length < 18) {
+          const moves = moves18.filter(m => m.length > 0);
           if (moves.length > 0) {
             return moves;
           }
