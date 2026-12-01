@@ -6,7 +6,8 @@ import { initTables, solve } from './twophase.mjs';
 // Min2phase engine (GPL-3.0, Chen Shuang cs0x7f)
 let min2phaseEngine: any = null;
 try {
-  min2phaseEngine = await import('./vendor/min2phase.js');
+  const m2pModule = await import('./vendor/min2phase.js');
+  min2phaseEngine = m2pModule.default || m2pModule;
   min2phaseEngine.initFull();
 } catch {
   min2phaseEngine = null;
@@ -22,37 +23,28 @@ const ids = readdirSync(INPUT_DIR).sort();
 const results: string[][] = new Array(ids.length);
 
 // ============================================================
-// V9: Min2phase engine with 17-first probe, fallback to 18,
-// then twophase 20-first. Deterministic and bounded.
+// V10: Min2phase engine with 18-depth probe only
+// Skip 17-depth to avoid 130s+ runtime on hard cubes
+// If s1 is valid (not Error, not null), parse moves and use it.
+// If s1 is Error/null, fallback to twophase 20-first.
 // ============================================================
 
 async function solveCubeWithMin2Phase(id: string, facelet: string): Promise<string[]> {
   if (min2phaseEngine !== null) {
     try {
       const Search = (min2phaseEngine.default || min2phaseEngine).Search;
-      const s = new Search().solution(facelet, 17, 20000000, 0, 0);
+      // 18-depth probe only (no 17-depth to avoid 130s+ runtime)
+      const s = new Search().solution(facelet, 18, 20000000, 0, 0);
       
-      // If error/empty or length>=18, retry with maxDepth=18 and 100M nodes
+      // If valid solution string (not Error, not null), parse moves
       // Use trim().split(/\s+/) to handle double-spaced solutions from min2phase
-      const moves17 = s.trim().split(/\s+/);
-      if (s !== null && !s.startsWith('Error') && moves17.length < 18) {
-        const moves = moves17.filter(m => m.length > 0);
-        if (moves.length > 0) {
+      if (s !== null && !s.startsWith('Error')) {
+        const moves = s.trim().split(/\s+/).filter(m => m.length > 0);
+        if (moves.length > 0 && moves.length <= 20) {
           return moves;
         }
       }
-
-      // Retry with maxDepth=18
-      if (s !== null && !s.startsWith('Error')) {
-        const s2 = new Search().solution(facelet, 18, 100000000, 0, 0);
-        const moves18 = s2.trim().split(/\s+/);
-        if (s2 !== null && !s2.startsWith('Error') && moves18.length < 18) {
-          const moves = moves18.filter(m => m.length > 0);
-          if (moves.length > 0) {
-            return moves;
-          }
-        }
-      }
+      // If Error or invalid, fall through to twophase 20-first
     } catch (e) {
       // min2phase failed, fall through to twophase
     }
