@@ -3,13 +3,17 @@ import { join } from 'node:path';
 import { Cube, moveName } from './cube.mjs';
 import { initTables, solve } from './twophase.mjs';
 
+// Min2phase engine (GPL-3.0, Chen Shuang cs0x7f)
+let min2phaseEngine: any = null;
+try {
+  min2phaseEngine = await import('./vendor/min2phase.js');
+  min2phaseEngine.initFull();
+} catch {
+  min2phaseEngine = null;
+}
+
 const INPUT_DIR = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
-initTables();
-
-const startTime = Date.now();
-const TOTAL_WALL_LIMIT_MS = 52_000;  // 52s hard wall guard for all cubes
 
 // Read cube IDs (sorted deterministically)
 const ids = readdirSync(INPUT_DIR).sort();
@@ -18,64 +22,67 @@ const ids = readdirSync(INPUT_DIR).sort();
 const results: string[][] = new Array(ids.length);
 
 // ============================================================
-// V8: Global node budget for ALL probes (total 500000000);
-// per-cube cap = min(120000000, remaining budget); stop when exhausted.
-// Deterministic and bounded (~20-25s expected).
-// Wall guard 30s hard limit.
+// V9: Min2phase engine with 17-first probe, fallback to 18,
+// then twophase 20-first. Deterministic and bounded.
 // ============================================================
 
-const GLOBAL_NODE_BUDGET = 500_000_000;
-let nodesRemaining = GLOBAL_NODE_BUDGET;
-
-// Phase 1: Safe 20-first baseline for every cube (fast).
-for (let i = 0; i < ids.length; i++) {
-  const id = ids[i];
-  const facelet = readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim();
+async function solveCubeWithMin2Phase(id: string, facelet: string): Promise<string[]> {
+  if (min2phaseEngine !== null) {
+    try {
+      const Search = (min2phaseEngine.default || min2phaseEngine).Search;
+      const s = new Search().solution(facelet, 17, 20000000, 0, 0);
+      
+      // If error/empty or length>=18, retry with maxDepth=18 and 100M nodes
+      if (s !== '' && !s.startsWith('Error') && s.split(' ').length < 18) {
+        const moves = s.split(' ').map(m => m.trim());
+        if (moves.length > 0) {
+          return moves;
+        }
+      }
+      
+      // Retry with maxDepth=18
+      if (s !== '' && !s.startsWith('Error')) {
+        const s2 = new Search().solution(facelet, 18, 100000000, 0, 0);
+        if (s2 !== '' && !s2.startsWith('Error') && s2.split(' ').length < 18) {
+          const moves = s2.split(' ').map(m => m.trim());
+          if (moves.length > 0) {
+            return moves;
+          }
+        }
+      }
+    } catch (e) {
+      // min2phase failed, fall through to twophase
+    }
+  }
+  
+  // Fallback to twophase 20-first
   const cube = Cube.fromFacelets(facelet);
   if (cube === null) {
     throw new Error(id + '/cube.txt names no cube');
   }
   const { moves } = solve(cube, { maxLength: 20, first: true });
   if (moves !== null) {
-    results[i] = moves.map(m => moveName(m));
-  } else {
-    // Should not happen; fall back to 22
-    const { moves: m22 } = solve(cube, { maxLength: 22, first: true });
-    results[i] = m22 !== null ? m22.map(m => moveName(m)) : [];
+    return moves.map(m => moveName(m));
   }
-  console.log(`${id}: baseline ${results[i].length} moves (20-first)`);
+  // Last resort: 22
+  const { moves: m22 } = solve(cube, { maxLength: 22, first: true });
+  return m22 !== null ? m22.map(m => moveName(m)) : [];
 }
 
-// Phase 2: Probe every cube with 19-move, first:false.
-// Per-cube node cap = min(120000000, nodesRemaining).
-// Stop when global budget exhausted.
+// Phase 1: Safe 20-first baseline for every cube (fast).
 for (let i = 0; i < ids.length; i++) {
-  if (Date.now() - startTime > 30_000) break;
-
   const id = ids[i];
   const facelet = readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim();
-  const cube = Cube.fromFacelets(facelet);
-  if (cube === null) continue;
-
-  const cubeNodeCap = Math.min(120_000_000, nodesRemaining);
-  const probeStart = Date.now();
-  const { moves: probeMoves, nodes: nodesSpent } = solve(cube, { maxLength: 19, nodes: cubeNodeCap, first: false });
-  nodesRemaining -= nodesSpent;
-  const probeElapsed = Date.now() - probeStart;
-
-  console.log(`${id}: 19-probe ${probeMoves !== null ? probeMoves.length : 'none'} moves in ${probeElapsed}ms (nodes spent: ${nodesSpent}, remaining: ${nodesRemaining})`);
-
-  if (probeMoves !== null && probeMoves.length < results[i].length) {
-    results[i] = probeMoves.map(m => moveName(m));
-    console.log(`  -> improved to ${results[i].length} moves`);
-  }
+  const moves = await solveCubeWithMin2Phase(id, facelet);
+  results[i] = moves;
+  console.log(`${id}: ${results[i].length} moves`);
 }
 
-// ============================================================
-// Phase 3: Write output within the total wall budget
-// ============================================================
+// Phase 2: Write output within the total wall budget
+const TOTAL_WALL_LIMIT_MS = 52_000;
+const startTime = Date.now();
 
-const outputDeadline = startTime + 30_000;
+const outputDeadline = startTime + TOTAL_WALL_LIMIT_MS;
 for (const id of ids) {
   if (Date.now() > outputDeadline) break;
   const idx = ids.indexOf(id);
@@ -86,4 +93,3 @@ for (const id of ids) {
 
 console.log('Solver completed in ' + (Date.now() - startTime) + 'ms');
 console.log('Results: ' + JSON.stringify(results.map((r, i) => ({ id: ids[i], moves: r.length }))));
-console.log('Nodes remaining: ' + nodesRemaining);
