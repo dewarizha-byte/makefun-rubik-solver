@@ -34,8 +34,8 @@ async function solveCubeWithMin2Phase(id: string, facelet: string): Promise<stri
   if (min2phaseEngine !== null) {
     try {
       const Search = (min2phaseEngine.default || min2phaseEngine).Search;
-      // First pass: 18-depth probe with 20M nodes
-      const s1 = new Search().solution(facelet, 18, 20000000, 0, 0);
+      // First pass: 18-depth probe with 8M nodes
+      const s1 = new Search().solution(facelet, 18, 8000000, 0, 0);
       
       // If valid solution string (not Error, not null), parse moves
       // Use trim().split(/\s+/) to handle double-spaced solutions from min2phase
