@@ -10,13 +10,16 @@ initTables();
 
 const startTime = Date.now();
 const WALL_BUDGET_MS = 60_000;
-const HARD_WALL_MS = 45_000;
+const HARD_WALL_MS = 50_000;  // Stop probing at 50s, have 10s for output
+const NODE_CAP_FIRST_PASS = 1_500_000;  // ~2-3s per cube
+const NODE_CAP_SECOND_PASS = 3_000_000; // Second pass for remaining cubes
 
 // Read cube IDs (sorted deterministically)
 const ids = readdirSync(INPUT_DIR).sort();
 
-// Results: for each cube, [movesArray | null, sourceString]
-const results = [];
+// Results: for each cube, [movesArray, sourceString]
+// sourceString: '20' = solved with maxLength 20, '19' = solved with maxLength 19
+const results: [string[], string][] = [];
 
 // Phase 1: Try maxLength:20 for each cube (fast, ~1-2s total)
 for (const id of ids) {
@@ -27,46 +30,51 @@ for (const id of ids) {
   }
   const { moves } = solve(cube, { maxLength: 20, first: true });
   if (moves === null) {
-    results.push([null, '20']);
-  } else {
-    results.push([moves.map(m => moveName(m)), '20']);
+    throw new Error(id + '/cube.txt: no solution even at maxLength 20');
   }
+  results.push([moves.map(m => moveName(m)), '20']);
 }
 
-// Phase 2: Retry with maxLength:19, but respect the 45s hard wall
-// Skip cubes that take too long (keep 20-move answer)
+// Phase 2: Retry with maxLength:19 using nodes cap while under 50s wall
+// Loop round-robin; a second pass with higher cap for cubes still at 20
 let phase2End = startTime + HARD_WALL_MS;
-for (let i = 0; i < ids.length; i++) {
-  // Stop if we've reached the 45s hard wall from start
-  if (Date.now() > phase2End) break;
+let changed = true;
+let pass = 1;
 
-  const id = ids[i];
-  const cube = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
+while (changed && Date.now() - startTime < HARD_WALL_MS) {
+  changed = false;
+  const nodeCap = pass === 1 ? NODE_CAP_FIRST_PASS : NODE_CAP_SECOND_PASS;
 
-  // Try maxLength:19 with per-cube timeout check
-  const solveStart = Date.now();
-  const { moves: moves19 } = solve(cube, { maxLength: 19, first: true });
-  const solveElapsed = Date.now() - solveStart;
+  for (let i = 0; i < ids.length; i++) {
+    if (Date.now() - startTime > phase2End) break;
 
-  // If solved within reasonable time and we're still under hard wall, use 19-move solution
-  if (moves19 !== null && solveElapsed <= 4000 && Date.now() < phase2End) {
-    results[i] = [moves19.map(m => moveName(m)), '19'];
+    // Only retry cubes still on 20 moves
+    if (results[i][1] !== '20') continue;
+
+    const id = ids[i];
+    const cube = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
+
+    const { moves: moves19 } = solve(cube, { maxLength: 19, first: true, nodes: nodeCap });
+
+    if (moves19 !== null) {
+      results[i] = [moves19.map(m => moveName(m)), '19'];
+      changed = true;
+      console.log(`Cube ${id}: 19-move solution found (nodes cap ${nodeCap})`);
+    }
   }
-  // else: keep the 20-move answer from phase 1
+  pass++;
 }
 
-// Phase 3: Fall back to maxLength:22 for any cubes still unsolved
+// Phase 3: Fall back to maxLength:22 for any cubes still unsolved (should not happen)
+// Only while under the 50s hard wall
 for (let i = 0; i < ids.length; i++) {
   if (Date.now() - startTime > HARD_WALL_MS) break;
 
-  if (results[i][0] === null) {
+  if (results[i][1] === '22') {
     const id = ids[i];
     const cube = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
     const { moves } = solve(cube, { maxLength: 22, first: true });
-    results[i] = [
-      moves ? moves.map(m => moveName(m)) : [],
-      '22',
-    ];
+    results[i] = [moves.map(m => moveName(m)), '22'];
   }
 }
 
@@ -76,9 +84,11 @@ for (const id of ids) {
   if (Date.now() > outputDeadline) break;
 
   const idx = ids.indexOf(id);
-  const movesStr = results[idx][0]?.join(' ') || '';
+  const movesStr = results[idx][0].join(' ');
   mkdirSync(join(OUTPUT_DIR, id), { recursive: true });
   writeFileSync(join(OUTPUT_DIR, id, 'solution.txt'), movesStr + '\n');
 }
 
-console.log('Solver completed in ' + (Date.now() - startTime) + 'ms');
+const totalTime = Date.now() - startTime;
+console.log('Solver completed in ' + totalTime + 'ms');
+console.log('Results: ' + JSON.stringify(results.map(r => ({ moves: r[0].length, source: r[1] }))));
