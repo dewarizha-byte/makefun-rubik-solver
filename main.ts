@@ -18,10 +18,14 @@ const ids = readdirSync(INPUT_DIR).sort();
 const results: string[][] = new Array(ids.length);
 
 // ============================================================
-// V7: Safe 20-first baseline answers, then 19-move probe with
-// 120M nodes on every cube. Keep any 19 found (improved).
-// Wall guard 52s.
+// V8: Global node budget for ALL probes (total 500000000);
+// per-cube cap = min(120000000, remaining budget); stop when exhausted.
+// Deterministic and bounded (~20-25s expected).
+// Wall guard 30s hard limit.
 // ============================================================
+
+const GLOBAL_NODE_BUDGET = 500_000_000;
+let nodesRemaining = GLOBAL_NODE_BUDGET;
 
 // Phase 1: Safe 20-first baseline for every cube (fast).
 for (let i = 0; i < ids.length; i++) {
@@ -42,21 +46,24 @@ for (let i = 0; i < ids.length; i++) {
   console.log(`${id}: baseline ${results[i].length} moves (20-first)`);
 }
 
-// Phase 2: Probe every cube with 19-move, 120M-node, first:false.
-// Keep result if a shorter (19) solution is found.
+// Phase 2: Probe every cube with 19-move, first:false.
+// Per-cube node cap = min(120000000, nodesRemaining).
+// Stop when global budget exhausted.
 for (let i = 0; i < ids.length; i++) {
-  if (Date.now() - startTime > TOTAL_WALL_LIMIT_MS) break;
+  if (Date.now() - startTime > 30_000) break;
 
   const id = ids[i];
   const facelet = readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim();
   const cube = Cube.fromFacelets(facelet);
   if (cube === null) continue;
 
+  const cubeNodeCap = Math.min(120_000_000, nodesRemaining);
   const probeStart = Date.now();
-  const { moves: probeMoves } = solve(cube, { maxLength: 19, nodes: 120_000_000, first: false });
+  const { moves: probeMoves, nodes: nodesSpent } = solve(cube, { maxLength: 19, nodes: cubeNodeCap, first: false });
+  nodesRemaining -= nodesSpent;
   const probeElapsed = Date.now() - probeStart;
 
-  console.log(`${id}: 19-probe ${probeMoves !== null ? probeMoves.length : 'none'} moves in ${probeElapsed}ms`);
+  console.log(`${id}: 19-probe ${probeMoves !== null ? probeMoves.length : 'none'} moves in ${probeElapsed}ms (nodes spent: ${nodesSpent}, remaining: ${nodesRemaining})`);
 
   if (probeMoves !== null && probeMoves.length < results[i].length) {
     results[i] = probeMoves.map(m => moveName(m));
@@ -68,7 +75,7 @@ for (let i = 0; i < ids.length; i++) {
 // Phase 3: Write output within the total wall budget
 // ============================================================
 
-const outputDeadline = startTime + TOTAL_WALL_LIMIT_MS;
+const outputDeadline = startTime + 30_000;
 for (const id of ids) {
   if (Date.now() > outputDeadline) break;
   const idx = ids.indexOf(id);
@@ -79,3 +86,4 @@ for (const id of ids) {
 
 console.log('Solver completed in ' + (Date.now() - startTime) + 'ms');
 console.log('Results: ' + JSON.stringify(results.map((r, i) => ({ id: ids[i], moves: r.length }))));
+console.log('Nodes remaining: ' + nodesRemaining);
