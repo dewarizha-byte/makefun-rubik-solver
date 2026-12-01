@@ -23,25 +23,40 @@ const ids = readdirSync(INPUT_DIR).sort();
 const results: string[][] = new Array(ids.length);
 
 // ============================================================
-// V10: Min2phase engine with 18-depth probe only
-// Skip 17-depth to avoid 130s+ runtime on hard cubes
-// If s1 is valid (not Error, not null), parse moves and use it.
-// If s1 is Error/null, fallback to twophase 20-first.
+// V11: Min2phase engine with 18-depth probe + 50K 17-depth bonus pass
+// Skip 17-depth full probe to avoid 130s+ runtime on hard cubes
+// First pass: d18 probe with 20M nodes
+// Bonus pass: for cubes whose d18 solution length >= 17, run d17 probe with 50K nodes
+// If valid result, use it. Otherwise keep d18 result.
 // ============================================================
 
 async function solveCubeWithMin2Phase(id: string, facelet: string): Promise<string[]> {
   if (min2phaseEngine !== null) {
     try {
       const Search = (min2phaseEngine.default || min2phaseEngine).Search;
-      // 18-depth probe only (no 17-depth to avoid 130s+ runtime)
-      const s = new Search().solution(facelet, 18, 20000000, 0, 0);
+      // First pass: 18-depth probe with 20M nodes
+      const s1 = new Search().solution(facelet, 18, 20000000, 0, 0);
       
       // If valid solution string (not Error, not null), parse moves
       // Use trim().split(/\s+/) to handle double-spaced solutions from min2phase
-      if (s !== null && !s.startsWith('Error')) {
-        const moves = s.trim().split(/\s+/).filter(m => m.length > 0);
-        if (moves.length > 0 && moves.length <= 20) {
-          return moves;
+      if (s1 !== null && !s1.startsWith('Error')) {
+        const moves18 = s1.trim().split(/\s+/).filter(m => m.length > 0);
+        if (moves18.length > 0 && moves18.length <= 20) {
+          // Bonus pass: if d18 solution >= 17 moves, try 17-depth with 50K nodes
+          if (moves18.length >= 17) {
+            try {
+              const s2 = new Search().solution(facelet, 17, 50000, 0, 0);
+              if (s2 !== null && !s2.startsWith('Error')) {
+                const moves17 = s2.trim().split(/\s+/).filter(m => m.length > 0);
+                if (moves17.length > 0 && moves17.length <= 20) {
+                  return moves17;
+                }
+              }
+            } catch {
+              // d17 probe failed, keep d18 result
+            }
+          }
+          return moves18;
         }
       }
       // If Error or invalid, fall through to twophase 20-first
