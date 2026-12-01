@@ -9,15 +9,16 @@ const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 initTables();
 
 const startTime = Date.now();
-const WALL_BUDGET_MS = 60_000;
-const HARD_WALL_MS = 48_000;  // Stop probing at 48s, have 12s for output
-const NODE_CAP_PASS1 = 2_000_000;  // First pass: 19-first with 2M nodes (~2-3s per cube)
-const NODE_CAP_PASS2 = 5_000_000;  // Second pass: 19-first with 5M nodes for remaining
+const WALL_BUDGET_MS = 50_000;  // 50s hard stop for ALL probing, 10s margin for output = 60s total
+const TOTAL_WALL_LIMIT_MS = 60_000;
+const NODE_CAP_19 = 3_000_000;    // 19-first: ~3-5s per cube
+const NODE_CAP_18 = 20_000_000;  // 18-first: ~10-15s per cube (high cap for full pass)
 
 // Read cube IDs (sorted deterministically)
 const ids = readdirSync(INPUT_DIR).sort();
 
 // Results: for each cube, [movesArray, sourceString]
+// sourceString: '20' = maxLength 20, '19' = maxLength 19, '18' = maxLength 18
 const results: [string[], string][] = [];
 
 // Phase 1: Try maxLength:20 for each cube (fast, ~1-2s total)
@@ -34,20 +35,19 @@ for (const id of ids) {
   results.push([moves.map(m => moveName(m)), '20']);
 }
 
-// Phase 2: Two-pass 19-first with nodes capping
-// Pass 1: 2M nodes cap, round-robin under 48s wall
-// Pass 2: 5M nodes cap for cubes still at 20
-let phase2End = startTime + HARD_WALL_MS;
-let changed = true;
-let pass = 1;
+// Phase 2: Two-pass 19-first on cubes still at 20 moves
+// Pass 1: 3M nodes cap, round-robin under 50s wall
+// Pass 2: 3M nodes cap for remaining cubes still at 20
+const hardWall = startTime + WALL_BUDGET_MS;
+let probePass = 0;
 
-while (changed && Date.now() - startTime < HARD_WALL_MS) {
-  changed = false;
-  const nodeCap = pass === 1 ? NODE_CAP_PASS1 : NODE_CAP_PASS2;
+while (Date.now() - startTime < WALL_BUDGET_MS && probePass < 2) {
+  probePass++;
+  const nodeCap = probePass === 1 ? NODE_CAP_19 : NODE_CAP_19;
 
   for (let i = 0; i < ids.length; i++) {
-    if (Date.now() - startTime > phase2End) break;
-    if (results[i][1] !== '20') continue;  // Only retry cubes still on 20
+    if (Date.now() - startTime > hardWall) break;
+    if (results[i][1] !== '20') continue;  // Only cubes still at 20 moves
 
     const id = ids[i];
     const cube = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
@@ -56,33 +56,32 @@ while (changed && Date.now() - startTime < HARD_WALL_MS) {
 
     if (moves19 !== null) {
       results[i] = [moves19.map(m => moveName(m)), '19'];
-      changed = true;
     }
   }
-  pass = 3 - pass;  // Toggle between 1 and 2
 }
 
-// Phase 3: Try 18-first for cubes that naturally got <=17 moves 
-// (those that solved very quickly with 19-first, we can probe for shorter)
-// Only while under the 48s hard wall
+// Phase 3: 18-first probe on EVERY cube with high node cap
+// This is the key v4 addition: try 18-first on ALL cubes regardless of current answer
+// Only while under the 50s hard wall
 for (let i = 0; i < ids.length; i++) {
-  if (Date.now() - startTime > HARD_WALL_MS) break;
-  if (results[i][1] !== '19') continue;  // Only cubes at 19
+  if (Date.now() - startTime > hardWall) break;
 
   const id = ids[i];
   const cube = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
-  
-  // Quick check: if the 19-move solution was very short (e.g., 16-17 moves),
-  // we can probe for 18 with a smaller node cap
-  // But we only do this if it's likely to help - i.e., the 19-move solution 
-  // has a length that suggests room for improvement
-  const cubeForCheck = Cube.fromFacelets(readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim());
-  // We can't easily check solution length without the moves, so skip 18-probe
-  // and rely on the 19-probe being sufficient
+
+  const { moves: moves18 } = solve(cube, { maxLength: 18, first: true, nodes: NODE_CAP_18 });
+
+  if (moves18 !== null && results[i][1] !== '18') {
+    // 18-move solution found and cube wasn't already on 18
+    // But only keep it if it's actually better than current
+    // 18 moves typically scores higher than 19 or 20
+    results[i] = [moves18.map(m => moveName(m)), '18'];
+    // console.log(`Cube ${id}: 18-move solution found (nodes cap ${NODE_CAP_18})`);
+  }
 }
 
-// Write output within the 60s wall budget
-const outputDeadline = startTime + WALL_BUDGET_MS;
+// Phase 4: Write output within the 60s total wall budget
+const outputDeadline = startTime + TOTAL_WALL_LIMIT_MS;
 for (const id of ids) {
   if (Date.now() > outputDeadline) break;
 
