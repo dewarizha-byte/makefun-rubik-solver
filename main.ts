@@ -9,123 +9,73 @@ const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 initTables();
 
 const startTime = Date.now();
-const WALL_BUDGET_MS = 45_000;  // 45s for deeper two-phase search per cube
-const TOTAL_WALL_LIMIT_MS = 50_000;  // 50s hard wall for all cubes
-const PER_CUBE_TIME_MS = 5_000;  // 5s per cube time cap
+const TOTAL_WALL_LIMIT_MS = 52_000;  // 52s hard wall guard for all cubes
 
 // Read cube IDs (sorted deterministically)
 const ids = readdirSync(INPUT_DIR).sort();
 
-// Results: for each cube, [movesArray, sourceString, bestScore]
-// Score = 1_000_000 / (moves + 1) approximately, par gives bonus
-const results: [string[], string, number][] = [];
+// Results: for each cube, moves array
+const results: string[][] = new Array(ids.length);
 
 // ============================================================
-// V6: Iterative-deepening two-phase targeting par (14-16 moves)
-// For each cube, try target length 14, then 15, then 16.
-// Use existing two-phase machinery with first:false and collect minimal combined solution.
-// Time cap 5s per cube, 50s wall guard.
+// V7: Safe 20-first baseline answers, then 19-move probe with
+// 120M nodes on every cube. Keep any 19 found (improved).
+// Wall guard 52s.
 // ============================================================
 
-// Helper: compute score based on moves vs par
-// par = scramble_len - 2, so each cube needs moves <= par for max points
-function computeScore(moves: number, par: number): number {
-  if (moves <= par) return 1_000_000; // max score for at-par or better
-  // Scoring decreases with more moves above par
-  // Simple formula: bonus decreases as moves exceed par
-  const excess = moves - par;
-  return Math.max(1, 1_000_000 - excess * 50_000);
-}
-
-// Phase 1: Try target lengths 14, 15, 16 iteratively for each cube
-for (let cubeIdx = 0; cubeIdx < ids.length; cubeIdx++) {
-  const id = ids[cubeIdx];
-  
-  // Check wall time budget
-  if (Date.now() - startTime > TOTAL_WALL_LIMIT_MS) break;
-  
-  const cubeStartTime = Date.now();
-  
+// Phase 1: Safe 20-first baseline for every cube (fast).
+for (let i = 0; i < ids.length; i++) {
+  const id = ids[i];
   const facelet = readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim();
   const cube = Cube.fromFacelets(facelet);
   if (cube === null) {
     throw new Error(id + '/cube.txt names no cube');
   }
-  
-  // scramble length is always 20 for practice cubes, par = 18
-  // But we compute based on actual if available
-  const par = 18; // scramble_len - 2 for standard 20-move scrambles
-  
-  // Try iterative deepening: 14, 15, 16 moves
-  let bestMoves: string[] = [];
-  let bestScore = 0;
-  let bestLength = 99;
-  
-  // Also try 17, 18, 19 as fallbacks if time allows
-  for (const targetLen of [14, 15, 16, 17, 18, 19]) {
-    if (Date.now() - cubeStartTime > PER_CUBE_TIME_MS) break;
-    
-    // Use two-phase search with first:false to find minimal solution
-    // nodes cap adjusted per target: lower caps for shorter targets
-    const nodesForLen = targetLen <= 15 ? 2_000_000 : targetLen <= 17 ? 5_000_000 : 8_000_000;
-    
-    const { moves: solutionMoves, nodes } = solve(cube, { 
-      maxLength: targetLen, 
-      nodes: nodesForLen,
-      first: false 
-    });
-    
-    if (solutionMoves !== null) {
-      const movesCount = solutionMoves.length;
-      const score = computeScore(movesCount, par);
-      
-      // Keep the best (shortest moves, highest score)
-      if (movesCount < bestLength || (movesCount === bestLength && score > bestScore)) {
-        bestMoves = solutionMoves.map(m => moveName(m));
-        bestLength = movesCount;
-        bestScore = score;
-      }
-      
-      // If we found a solution at or below par, we can stop trying longer lengths
-      if (movesCount <= par) break;
-    }
+  const { moves } = solve(cube, { maxLength: 20, first: true });
+  if (moves !== null) {
+    results[i] = moves.map(m => moveName(m));
+  } else {
+    // Should not happen; fall back to 22
+    const { moves: m22 } = solve(cube, { maxLength: 22, first: true });
+    results[i] = m22 !== null ? m22.map(m => moveName(m)) : [];
   }
-  
-  // If no solution found in iterative deepening, fall back to 20-move baseline
-  if (bestMoves.length === 0) {
-    const { moves: fallbackMoves } = solve(cube, { maxLength: 20, first: true });
-    if (fallbackMoves !== null) {
-      bestMoves = fallbackMoves.map(m => moveName(m));
-      bestLength = 20;
-      bestScore = computeScore(20, par);
-    } else {
-      throw new Error(id + '/cube.txt: no solution even at maxLength 20');
-    }
+  console.log(`${id}: baseline ${results[i].length} moves (20-first)`);
+}
+
+// Phase 2: Probe every cube with 19-move, 120M-node, first:false.
+// Keep result if a shorter (19) solution is found.
+for (let i = 0; i < ids.length; i++) {
+  if (Date.now() - startTime > TOTAL_WALL_LIMIT_MS) break;
+
+  const id = ids[i];
+  const facelet = readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim();
+  const cube = Cube.fromFacelets(facelet);
+  if (cube === null) continue;
+
+  const probeStart = Date.now();
+  const { moves: probeMoves } = solve(cube, { maxLength: 19, nodes: 120_000_000, first: false });
+  const probeElapsed = Date.now() - probeStart;
+
+  console.log(`${id}: 19-probe ${probeMoves !== null ? probeMoves.length : 'none'} moves in ${probeElapsed}ms`);
+
+  if (probeMoves !== null && probeMoves.length < results[i].length) {
+    results[i] = probeMoves.map(m => moveName(m));
+    console.log(`  -> improved to ${results[i].length} moves`);
   }
-  
-  results.push([bestMoves, id, bestScore]);
-  console.log(`${id}: ${bestLength} moves, score ${bestScore}, time ${Date.now() - cubeStartTime}ms`);
 }
 
 // ============================================================
-// Phase 2: Write output within the total wall budget
+// Phase 3: Write output within the total wall budget
 // ============================================================
 
 const outputDeadline = startTime + TOTAL_WALL_LIMIT_MS;
 for (const id of ids) {
   if (Date.now() > outputDeadline) break;
-  
   const idx = ids.indexOf(id);
-  const movesStr = results[idx][0].join(' ');
+  const movesStr = results[idx].join(' ');
   mkdirSync(join(OUTPUT_DIR, id), { recursive: true });
   writeFileSync(join(OUTPUT_DIR, id, 'solution.txt'), movesStr + '\n');
 }
 
-// Also print score summary
-let totalScore = 0;
-for (const r of results) {
-  totalScore += r[2];
-}
 console.log('Solver completed in ' + (Date.now() - startTime) + 'ms');
-console.log('Results: ' + JSON.stringify(results.map(r => ({ moves: r[0].length, id: r[1], score: r[2] }))));
-console.log('Total score: ' + totalScore);
+console.log('Results: ' + JSON.stringify(results.map((r, i) => ({ id: ids[i], moves: r.length }))));
